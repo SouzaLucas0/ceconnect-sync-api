@@ -3,6 +3,7 @@ import { Pool } from 'pg';
 import { SCHEMA_SQL } from './schema';
 import { PG_POOL } from './tokens';
 import { SettingsRepository } from './settings.repository';
+import { ParamsStore } from './params.store';
 
 @Global()
 @Module({
@@ -22,8 +23,9 @@ import { SettingsRepository } from './settings.repository';
         return pool;
       },
     },
+    ParamsStore,
     SettingsRepository,
   ],
-  exports: [PG_POOL, SettingsRepository],
+  exports: [PG_POOL, SettingsRepository, ParamsStore],
 })
 export class PersistenceModule {}

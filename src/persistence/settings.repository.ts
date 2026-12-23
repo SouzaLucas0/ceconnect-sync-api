@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { Pool } from 'pg';
 import { PG_POOL } from './tokens';
+import { ParamsStore, FirebirdParams, IntegrationParams } from './params.store';
 
 export interface FirebirdConfig {
   host: string;
@@ -34,40 +35,32 @@ export interface LastRun {
   mensagem: string | null;
 }
 
+// Configuração (Firebird e integrações) fica em params.json.
+// Apenas o status da última execução fica no Postgres.
 @Injectable()
 export class SettingsRepository {
-  constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
+  constructor(
+    @Inject(PG_POOL) private readonly pool: Pool,
+    private readonly params: ParamsStore,
+  ) {}
 
   async getFirebird(): Promise<FirebirdConfig> {
-    const r = await this.pool.query(
-      'SELECT host, port, database_path, username, password FROM firebird_config WHERE id = 1',
-    );
-    if (r.rowCount === 0) {
+    const f = this.params.read().firebird;
+    if (!f) {
       throw new Error('Configuração do Firebird não encontrada');
     }
-    const row = r.rows[0];
-    return {
-      host: row.host,
-      port: row.port,
-      database: row.database_path,
-      user: row.username,
-      password: row.password,
-    };
+    return { host: f.host, port: f.port, database: f.database, user: f.user, password: f.password };
   }
 
   async getFirebirdPublic(): Promise<FirebirdConfigPublic | null> {
-    const r = await this.pool.query(
-      `SELECT host, port, database_path, username, (password <> '') AS senha_definida
-       FROM firebird_config WHERE id = 1`,
-    );
-    if (r.rowCount === 0) return null;
-    const row = r.rows[0];
+    const f = this.params.read().firebird;
+    if (!f) return null;
     return {
-      host: row.host,
-      port: row.port,
-      database: row.database_path,
-      user: row.username,
-      senhaDefinida: row.senha_definida,
+      host: f.host,
+      port: f.port,
+      database: f.database,
+      user: f.user,
+      senhaDefinida: !!f.password,
     };
   }
 
@@ -79,63 +72,48 @@ export class SettingsRepository {
     user: string;
     password?: string;
   }): Promise<void> {
-    const existe = await this.pool.query('SELECT 1 FROM firebird_config WHERE id = 1');
+    const atual = this.params.read();
+    const senhaAtual = atual.firebird?.password;
 
-    if (existe.rowCount === 0) {
-      if (!cfg.password) {
-        throw new Error('a senha é obrigatória na primeira configuração');
-      }
-      await this.pool.query(
-        `INSERT INTO firebird_config (id, host, port, database_path, username, password)
-         VALUES (1, $1, $2, $3, $4, $5)`,
-        [cfg.host, cfg.port, cfg.database, cfg.user, cfg.password],
-      );
-      return;
+    if (!senhaAtual && !cfg.password) {
+      throw new Error('a senha é obrigatória na primeira configuração');
     }
 
-    if (cfg.password) {
-      await this.pool.query(
-        `UPDATE firebird_config SET host = $1, port = $2, database_path = $3, username = $4, password = $5
-         WHERE id = 1`,
-        [cfg.host, cfg.port, cfg.database, cfg.user, cfg.password],
-      );
-    } else {
-      await this.pool.query(
-        `UPDATE firebird_config SET host = $1, port = $2, database_path = $3, username = $4 WHERE id = 1`,
-        [cfg.host, cfg.port, cfg.database, cfg.user],
-      );
-    }
+    const novo: FirebirdParams = {
+      host: cfg.host,
+      port: cfg.port,
+      database: cfg.database,
+      user: cfg.user,
+      password: cfg.password || senhaAtual!,
+    };
+    this.params.write({ ...atual, firebird: novo });
   }
 
   async getIntegration(moduleKey: string): Promise<IntegrationConfig | null> {
-    const r = await this.pool.query(
-      'SELECT module_key, credential_id, enabled, schedules, empresa FROM integration WHERE module_key = $1',
-      [moduleKey],
-    );
-    return r.rowCount === 0 ? null : this.toIntegration(r.rows[0]);
+    const item = this.params.read().integrations?.[moduleKey];
+    return item ? this.toIntegration(moduleKey, item) : null;
   }
 
   async listIntegrations(): Promise<IntegrationConfig[]> {
-    const r = await this.pool.query(
-      'SELECT module_key, credential_id, enabled, schedules, empresa FROM integration ORDER BY module_key',
-    );
-    return r.rows.map((row) => this.toIntegration(row));
+    const todas = this.params.read().integrations ?? {};
+    return Object.keys(todas)
+      .sort()
+      .map((key) => this.toIntegration(key, todas[key]));
   }
 
   async saveIntegration(
     moduleKey: string,
     data: { credentialId: string | null; enabled: boolean; schedules: string[]; empresa: string },
   ): Promise<void> {
-    await this.pool.query(
-      `INSERT INTO integration (module_key, credential_id, enabled, schedules, empresa)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (module_key) DO UPDATE SET
-         credential_id = EXCLUDED.credential_id,
-         enabled = EXCLUDED.enabled,
-         schedules = EXCLUDED.schedules,
-         empresa = EXCLUDED.empresa`,
-      [moduleKey, data.credentialId, data.enabled, data.schedules, data.empresa],
-    );
+    const atual = this.params.read();
+    const integrations = { ...(atual.integrations ?? {}) };
+    integrations[moduleKey] = {
+      credentialId: data.credentialId,
+      enabled: data.enabled,
+      schedules: data.schedules,
+      empresa: data.empresa,
+    };
+    this.params.write({ ...atual, integrations });
   }
 
   async setLastRun(moduleKey: string, ok: boolean, mensagem: string | null): Promise<void> {
@@ -166,13 +144,13 @@ export class SettingsRepository {
     return mapa;
   }
 
-  private toIntegration(row: any): IntegrationConfig {
+  private toIntegration(moduleKey: string, item: IntegrationParams): IntegrationConfig {
     return {
-      moduleKey: row.module_key,
-      credentialId: row.credential_id ?? null,
-      enabled: row.enabled,
-      schedules: row.schedules ?? [],
-      empresa: String(row.empresa).trim(),
+      moduleKey,
+      credentialId: item.credentialId ?? null,
+      enabled: item.enabled ?? true,
+      schedules: item.schedules ?? [],
+      empresa: String(item.empresa ?? '01').trim(),
     };
   }
 }
