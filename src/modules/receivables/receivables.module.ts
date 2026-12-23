@@ -6,6 +6,6 @@ import { ReceivablesSchedulerService } from './scheduler.service';
 @Module({
   imports: [CommonModule],
   providers: [ReceivablesSyncService, ReceivablesSchedulerService],
-  exports: [ReceivablesSyncService],
+  exports: [ReceivablesSyncService, ReceivablesSchedulerService],
 })
 export class ReceivablesModule {}

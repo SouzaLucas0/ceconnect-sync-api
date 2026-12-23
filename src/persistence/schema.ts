@@ -16,4 +16,11 @@ CREATE TABLE IF NOT EXISTS integration (
   schedules     TEXT[] NOT NULL DEFAULT '{}',
   empresa       CHAR(2) NOT NULL DEFAULT '01'
 );
+
+CREATE TABLE IF NOT EXISTS last_run (
+  module_key  TEXT PRIMARY KEY,
+  finished_at TIMESTAMPTZ NOT NULL,
+  ok          BOOLEAN NOT NULL,
+  mensagem    TEXT
+);
 `;

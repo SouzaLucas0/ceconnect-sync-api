@@ -9,10 +9,12 @@ import { Cliente, Titulo, cliente, titulo, text } from './mappers';
 
 export const TITLES_KEY = 'receivables_titles';
 export const CLIENTS_KEY = 'receivables_clients';
+export const RECEIVABLES_KEYS = [TITLES_KEY, CLIENTS_KEY];
 
 const PATH_TITULOS = '/integracao/api/v1/titulos/';
 const PATH_CLIENTES = '/integracao/api/v1/clientes/';
 
+// Cada método devolve um resumo textual, guardado como última execução.
 @Injectable()
 export class ReceivablesSyncService {
   private readonly logger = new Logger('Receivables');
@@ -25,15 +27,10 @@ export class ReceivablesSyncService {
     private readonly logs: LogFilesService,
   ) {}
 
-  async syncTitles(): Promise<void> {
+  async syncTitles(): Promise<string> {
     const integ = await this.settings.getIntegration(TITLES_KEY);
-    if (!integ || !integ.enabled) {
-      this.logger.log('integração de títulos desabilitada');
-      return;
-    }
-    if (!integ.credentialId) {
-      throw new Error('integração de títulos sem credencial configurada');
-    }
+    if (!integ || !integ.enabled) return 'integração desabilitada';
+    if (!integ.credentialId) throw new Error('integração de títulos sem credencial configurada');
 
     const cred = await this.credentials.fetchCredential(integ.credentialId);
     const rows = await this.firebird.query(TITLES_SQL, [integ.empresa]);
@@ -53,18 +50,13 @@ export class ReceivablesSyncService {
       titulos.push(t);
     }
 
-    this.logger.log(
-      `títulos lidos: ${rows.length}, a enviar: ${titulos.length}, deixados de fora: ${rows.length - titulos.length}`,
-    );
+    const resumo = `títulos lidos: ${rows.length}, enviados: ${titulos.length}, deixados de fora: ${rows.length - titulos.length}`;
+    this.logger.log(resumo);
 
-    // A API recusa lista vazia. Nesse caso não há o que enviar.
+    // A API recusa lista vazia, então não há o que enviar.
     if (titulos.length === 0) {
-      this.logs.apiResponse(TITLES_KEY, {
-        status: null,
-        resposta: 'não enviado: nenhum título em aberto',
-      });
-      this.logger.warn('nenhum título em aberto para enviar');
-      return;
+      this.logs.apiResponse(TITLES_KEY, { status: null, resposta: 'não enviado: nenhum título em aberto' });
+      return 'nenhum título em aberto (não enviado)';
     }
 
     await this.api.post(
@@ -73,17 +65,13 @@ export class ReceivablesSyncService {
       cred.token,
       { completo: true, titulos },
     );
+    return resumo;
   }
 
-  async syncClients(): Promise<void> {
+  async syncClients(): Promise<string> {
     const integ = await this.settings.getIntegration(CLIENTS_KEY);
-    if (!integ || !integ.enabled) {
-      this.logger.log('integração de clientes desabilitada');
-      return;
-    }
-    if (!integ.credentialId) {
-      throw new Error('integração de clientes sem credencial configurada');
-    }
+    if (!integ || !integ.enabled) return 'integração desabilitada';
+    if (!integ.credentialId) throw new Error('integração de clientes sem credencial configurada');
 
     const cred = await this.credentials.fetchCredential(integ.credentialId);
     const rows = await this.firebird.query(CLIENTS_SQL, [integ.empresa]);
@@ -94,10 +82,7 @@ export class ReceivablesSyncService {
     for (const row of rows) {
       const c = cliente(row);
       if (!c) {
-        this.logs.specific('sem-cnpj', {
-          modulo: CLIENTS_KEY,
-          cliente: text(row.razao),
-        });
+        this.logs.specific('sem-cnpj', { modulo: CLIENTS_KEY, cliente: text(row.razao) });
         continue;
       }
       clientes.push(c);
@@ -106,23 +91,19 @@ export class ReceivablesSyncService {
       porCnpj.set(c.cnpj, nomes);
     }
 
-    // CNPJ repetido: enviamos todos, e registramos as ocorrências.
-    for (const [cnpj, nomes] of porCnpj) {
-      if (nomes.length > 1) {
-        this.logs.specific('cnpj-duplicado', { modulo: CLIENTS_KEY, cnpj, razoes: nomes });
+    // CNPJ repetido: enviamos todos e registramos as ocorrências.
+    for (const [cnpj, razoes] of porCnpj) {
+      if (razoes.length > 1) {
+        this.logs.specific('cnpj-duplicado', { modulo: CLIENTS_KEY, cnpj, razoes });
       }
     }
 
-    this.logger.log(
-      `clientes lidos: ${rows.length}, a enviar: ${clientes.length}, deixados de fora: ${rows.length - clientes.length}`,
-    );
+    const resumo = `clientes lidos: ${rows.length}, enviados: ${clientes.length}, deixados de fora: ${rows.length - clientes.length}`;
+    this.logger.log(resumo);
 
     if (clientes.length === 0) {
-      this.logs.apiResponse(CLIENTS_KEY, {
-        status: null,
-        resposta: 'não enviado: nenhum cliente',
-      });
-      return;
+      this.logs.apiResponse(CLIENTS_KEY, { status: null, resposta: 'não enviado: nenhum cliente' });
+      return 'nenhum cliente (não enviado)';
     }
 
     await this.api.post(
@@ -131,5 +112,6 @@ export class ReceivablesSyncService {
       cred.token,
       { clientes },
     );
+    return resumo;
   }
 }
