@@ -1,6 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
-import { Pool } from 'pg';
-import { PG_POOL } from './tokens';
+import { Injectable } from '@nestjs/common';
 import { ParamsStore, FirebirdParams, IntegrationParams } from './params.store';
 
 export interface FirebirdConfig {
@@ -35,14 +33,10 @@ export interface LastRun {
   mensagem: string | null;
 }
 
-// Configuração (Firebird e integrações) fica em params.json.
-// Apenas o status da última execução fica no Postgres.
+// Configuração fica em params.json e o status das execuções em status.json. Não há banco de dados.
 @Injectable()
 export class SettingsRepository {
-  constructor(
-    @Inject(PG_POOL) private readonly pool: Pool,
-    private readonly params: ParamsStore,
-  ) {}
+  constructor(private readonly params: ParamsStore) {}
 
   async getFirebird(): Promise<FirebirdConfig> {
     const f = this.params.read().firebird;
@@ -117,29 +111,15 @@ export class SettingsRepository {
   }
 
   async setLastRun(moduleKey: string, ok: boolean, mensagem: string | null): Promise<void> {
-    await this.pool.query(
-      `INSERT INTO last_run (module_key, finished_at, ok, mensagem)
-       VALUES ($1, NOW(), $2, $3)
-       ON CONFLICT (module_key) DO UPDATE SET
-         finished_at = EXCLUDED.finished_at,
-         ok = EXCLUDED.ok,
-         mensagem = EXCLUDED.mensagem`,
-      [moduleKey, ok, mensagem],
-    );
+    const status = this.params.readStatus();
+    status[moduleKey] = { finishedAt: new Date().toISOString(), ok, mensagem };
+    this.params.writeStatus(status);
   }
 
   async listLastRuns(): Promise<Map<string, LastRun>> {
-    const r = await this.pool.query(
-      'SELECT module_key, finished_at, ok, mensagem FROM last_run',
-    );
     const mapa = new Map<string, LastRun>();
-    for (const row of r.rows) {
-      mapa.set(row.module_key, {
-        moduleKey: row.module_key,
-        finishedAt: new Date(row.finished_at).toISOString(),
-        ok: row.ok,
-        mensagem: row.mensagem,
-      });
+    for (const [moduleKey, e] of Object.entries(this.params.readStatus())) {
+      mapa.set(moduleKey, { moduleKey, finishedAt: e.finishedAt, ok: e.ok, mensagem: e.mensagem });
     }
     return mapa;
   }
